@@ -18,6 +18,21 @@ export default function CaseStatus({ onStatusUpdate }) {
   const [validationDetail,  setValidationDetail]   = useState(null);
   const validationFetched = useRef(false);
 
+  // FIX 2 + 3 — re-sync when React Router changes the URL param
+  // (e.g. navigating from History or a direct /status/:caseId link).
+  // useState(urlCaseId) only runs once on mount, so a new param is ignored
+  // without this effect. Also clears the validationFetched guard so the
+  // report is fetched fresh for the new case.
+  useEffect(() => {
+    if (urlCaseId && urlCaseId !== activeCaseId) {
+      validationFetched.current = false;
+      setValidationDetail(null);
+      setRecord(null);
+      setInputId(urlCaseId);
+      setActiveCaseId(urlCaseId);
+    }
+  }, [urlCaseId]); // eslint-disable-line react-hooks/exhaustive-deps
+
   /* Update URL when user looks up a different case */
   function lookUp(id) {
     const trimmed = id.trim();
@@ -40,11 +55,12 @@ export default function CaseStatus({ onStatusUpdate }) {
       !validationFetched.current
     ) {
       validationFetched.current = true;
+      // FIX 1 — api/index.js request() returns parsed JSON directly,
+      // not { ok, body }. Destructuring { ok, body: vBody } always yields
+      // undefined for both, so validation detail never rendered.
       getMtrValidation(body.case_id)
-        .then(({ ok, body: vBody }) => {
-          if (ok) setValidationDetail(vBody);
-        })
-        .catch(() => { /* non-fatal */ });
+        .then((data) => setValidationDetail(data))
+        .catch(() => { /* non-fatal — validation panel stays hidden */ });
     }
   });
 
@@ -60,15 +76,21 @@ export default function CaseStatus({ onStatusUpdate }) {
   const poRef      = gate1.po_reference || '—';   // was po_number (wrong)
 
   const cmsList     = record?.resolved_cms_set || [];
-  // FIX: review_flags are strings, not objects
+  // review_flags can be strings OR objects { chunk_index, semantic_class, reason }
+  // depending on API version. normalizeFlag handles both shapes.
   const reviewFlags = record?.review_flags || [];
+  const normalizeFlag = (f) => {
+    if (typeof f === 'string') return f;
+    return f.reason || f.semantic_class || `chunk ${f.chunk_index}`;
+  };
 
   /* ── Chunk class counts ──────────────────────────────────── */
   const chunkCounts = (() => {
     if (!validationDetail?.chunk_classifications) return null;
     const counts = {};
     for (const c of validationDetail.chunk_classifications) {
-      const cls = c.semantic_class || 'other';
+      // c may be a string or an object { chunk_index, semantic_class, reason }
+      const cls = (typeof c === 'string' ? c : c?.semantic_class) || 'other';
       counts[cls] = (counts[cls] || 0) + 1;
     }
     return Object.entries(counts).sort((a, b) => b[1] - a[1]);
@@ -187,9 +209,8 @@ export default function CaseStatus({ onStatusUpdate }) {
                     <span className="meta-label">Review Flags</span>
                     <div style={{ marginTop: '.25rem' }}>
                       {reviewFlags.length
-                        /* FIX: flags are strings, not objects — render directly */
                         ? reviewFlags.map((f, i) => (
-                            <span key={i} className="risk-pill risk-pill--manual">{f}</span>
+                            <span key={i} className="risk-pill risk-pill--manual">{normalizeFlag(f)}</span>
                           ))
                         : <span style={{ fontSize: '.82rem', color: 'var(--gray-500)' }}>None</span>
                       }

@@ -18,7 +18,9 @@ const PORT = process.env.PORT || 8080;
 
 /* ── Middleware ─────────────────────────────────────────────── */
 app.use(cors());
-app.use(express.json());
+// Note: express.json() is intentionally NOT registered before the proxy.
+// Adding it here would buffer the request body and break multipart stream
+// forwarding to Azure Functions for MTR file uploads.
 
 /* ── API proxy — all /api/* traffic → Azure Functions ─────── */
 app.use('/api', proxy);
@@ -33,8 +35,17 @@ app.get('*', (req, res) => {
 });
 
 /* ── Start ──────────────────────────────────────────────────── */
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   const fnUrl = process.env.AZURE_FUNCTIONS_URL || '(not set)';
   console.log(`[server] Listening on http://localhost:${PORT}`);
   console.log(`[server] Azure Functions proxy → ${fnUrl}/api`);
+});
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`[server] Port ${PORT} is already in use. Run:\n  netstat -ano | findstr :${PORT}\nthen kill the PID with:\n  taskkill /PID <PID> /F`);
+    process.exit(1);
+  } else {
+    throw err;
+  }
 });

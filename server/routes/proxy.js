@@ -32,9 +32,15 @@ router.all('*', async (req, res) => {
      For multipart (file uploads) we pass the raw request stream. */
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     if (isMultipart) {
-      // pipe raw request stream so the boundary is preserved
-      fetchOptions.body    = req;
-      fetchOptions.headers['content-type'] = req.headers['content-type'];
+      // Pipe the raw request stream so the multipart boundary is preserved.
+      // content-type carries the boundary token — must be forwarded verbatim.
+      // content-length must also be forwarded; without it node-fetch uses
+      // chunked transfer encoding which Azure Functions rejects.
+      fetchOptions.body = req;
+      fetchOptions.headers['content-type']   = req.headers['content-type'];
+      if (req.headers['content-length']) {
+        fetchOptions.headers['content-length'] = req.headers['content-length'];
+      }
     } else if (req.body && Object.keys(req.body).length) {
       fetchOptions.body    = JSON.stringify(req.body);
       fetchOptions.headers['content-type'] = 'application/json';
