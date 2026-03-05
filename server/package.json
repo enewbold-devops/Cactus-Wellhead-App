@@ -1,0 +1,17 @@
+{
+  "name": "cactus-whd-server",
+  "version": "1.0.0",
+  "description": "Express server — API proxy + static host for Cactus WHD MTR Portal",
+  "private": true,
+  "main": "index.js",
+  "scripts": {
+    "dev": "node --watch index.js",
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "node-fetch": "^2.7.0"
+  }
+}

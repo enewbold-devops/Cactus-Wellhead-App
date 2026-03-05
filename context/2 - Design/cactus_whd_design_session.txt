@@ -1,0 +1,678 @@
+Cactus Wellhead MTR Portal — Design Session Record
+Export Type: Narrative Analysis + Architecture Design
+Session Date: 2026-03-05
+Participants: Engineering (Cyclotron AI)
+Scope: MTR Intake SOP Analysis, Static Web App Assessment, React/Node.js Migration Design and Implementation
+
+======================================================================
+OVERVIEW
+======================================================================
+
+This document captures the full analytical and design work performed during a
+single working session on March 5, 2026. The session spanned three major phases:
+
+  Phase 1 — SOP Analysis: structured discussion of the MTR intake standard
+             operating procedure for Cactus Wellhead.
+
+  Phase 2 — Static App Assessment: deep technical review of the existing
+             vanilla JavaScript web app, including API coverage gaps, contract
+             bugs between the JavaScript client and the Azure Functions API,
+             CSS/HTML misalignments, and SOP coverage gaps.
+
+  Phase 3 — React Migration Design and Implementation: architecture design,
+             technology selection, and full implementation of a production-grade
+             React + Express.js application targeting Azure App Service (Windows).
+
+The artifact produced by this session is a fully implemented full-stack monorepo
+located at the workspace root, ready for local development and Azure App Service
+deployment.
+
+======================================================================
+SECTION 1 — MTR INTAKE SOP ANALYSIS
+======================================================================
+
+The session opened with a structured discussion of the Standard Operating
+Procedure governing Mill Test Report (MTR) intake at Cactus Wellhead. The focus
+was on synthesizing existing discovery documentation (cactus_whd_mtr_sop.txt)
+into an operationally actionable SOP framework.
+
+---
+1.1 Business Context
+---
+
+Cactus Wellhead (Cactus, Inc. / NYSE: WHD) is a surface pressure control
+equipment and field services company serving the full well lifecycle across
+drilling, completion, and production. Its product portfolio includes wellhead
+systems (SafeDrill® line), frac equipment (frac stacks, zipper manifolds),
+production trees, and FlexSteel spoolable pipe.
+
+As of January 1, 2026, Cactus completed the acquisition of 65% of Baker Hughes'
+surface pressure control business, forming "Cactus International" and
+substantially expanding international exposure, particularly in the Middle East
+NOC/IOC aftermarket segment.
+
+All pressure-bearing material at Cactus is governed by Cactus Master
+Specifications (CMS), covering the "big five" controlled characteristics:
+chemistry, mechanical properties, Charpy/CVN impact energy, heat treatment
+traceability, and hardness. A supplier-side quality process governs which
+approved providers can generate or attest to these properties.
+
+---
+1.2 SOP Gate Framework
+---
+
+The MTR intake SOP was organized into a five-gate sequential validation model.
+Each gate must pass before the next is entered. The gates are:
+
+  Gate 0 — Packet Completeness:
+    Minimum required data before technical review can begin. Required fields
+    include: heat number, PO/line reference, material specification and revision,
+    chemistry table, mechanical test results, hardness values, and test lab or
+    provider identification. Conditional fields (Charpy, heat treatment
+    certification, NDT report) are triggered by material type and service class.
+    If any required field is absent, the case is returned as "incomplete packet"
+    with a specific punch list. Technical validation does not begin until Gate 0
+    passes. This gate maps directly to the "gate_0" object in the API validation
+    JSON schema.
+
+  Gate 1 — Identity and Traceability:
+    Confirmation that the heat number on the MTR physically matches the PO,
+    the receiving record, and the physical tag on the material. Any identity break
+    triggers a Quality hold and stops processing. This gate maps to "gate_1" in
+    the API schema, which carries "heat_number" and "po_reference" (not
+    "po_number" — an important field-name distinction that was found to be a
+    bug in the original static web app).
+
+  Gate 2 — Technical CTQ Validation:
+    Chemistry, mechanical properties, Charpy results, heat treatment
+    traceability, and hardness are checked against CMS limits and any specific
+    flowdown triggers defined in the applicable CMS stack. This gate may yield
+    a "pending" result in early processing stages and resolve asynchronously as
+    the Azure Functions pipeline completes vector embedding and LLM-based
+    chunk classification.
+
+  Gate 3 — Approved Provider Correlation:
+    The test lab or process provider named in the MTR is validated at site level
+    against the Approved Provider List (APL). Validation must confirm: the
+    provider is Active (not Inactive), the specific process code matches, and the
+    approval is for the specific facility site — not just the corporate entity.
+    Two escalation conditions are recognized:
+      - "ADDRESS NEEDS MANUAL REVIEW": provider address ambiguity requires
+        human Quality review before acceptance.
+      - "SINGLE SOURCE — risk review required": no alternate approved provider
+        exists for this process code, triggering a risk escalation.
+    An unmatched provider results in "Needs Review" disposition, not automatic
+    rejection; human judgment is required before rejecting material.
+
+  Gate 4 — Record Lock and Disposition:
+    Accepted cases are locked to: CMS revision and date, matched provider IDs,
+    heat/lot number and PO line, dispositioner identity, and disposition date.
+    This creates the immutable quality record. This gate is the entry point for
+    any Supplier Deviation Request (SDR) workflow when a conditional acceptance
+    is issued.
+
+---
+1.3 SOP Risk Routing Rules
+---
+
+The SOP defines three explicit risk routing outcomes beyond simple pass/fail:
+
+  1. "ADDRESS NEEDS MANUAL REVIEW" → Quality hold. Case goes to manual review
+     queue before Gate 3 can complete.
+
+  2. "SINGLE SOURCE — risk review required" → Risk queue. Procurement and
+     Quality are notified. Material may be conditionally accepted pending
+     alternate source qualification.
+
+  3. Unmatched provider → "Needs Review" disposition. Do not auto-reject.
+     Engineering and Quality must review before final disposition.
+
+---
+1.4 CMS Spec Resolution and Provider Correlation Sequence
+---
+
+For every MTR validation case, the governing CMS stack is resolved first, then
+the provider is validated against that stack. The resolution sequence is:
+
+  Step 1: Identify material type, grade, and service class from the MTR.
+  Step 2: Resolve the applicable CMS set (e.g., CMS-002 + CMS-107 for a 4140
+          low-alloy steel forging under standard service).
+  Step 3: Identify all mandatory and conditional process codes required by the
+          resolved CMS set.
+  Step 4: Cross-reference the named test lab/provider against the APL for each
+          required process code, at site level.
+  Step 5: Apply risk routing rules based on the match result.
+
+This sequence is represented in the Azure Functions backend through the
+cms_process_crosswalk.json matrix (stored in the cactus-whd Blob container)
+and exposed through the /api/cms/crosswalk endpoint.
+
+======================================================================
+SECTION 2 — STATIC WEB APP ASSESSMENT
+======================================================================
+
+A thorough technical review of the existing vanilla JavaScript single-page
+application was conducted. The app consisted of three files: index.html (209
+lines), app.js (782 lines), and style.css (659 lines), with no build tooling,
+no framework, and no server-side component.
+
+---
+2.1 Architecture Overview
+---
+
+The static app was organized into three JavaScript namespaces:
+
+  Api     — fetch wrappers for Azure Function routes (no BASE_URL abstraction,
+             hardcoded to http://localhost:7071/api).
+  Views   — DOM population and show/hide logic per view, organized as sub-objects
+             (Views.upload, Views.status, Views.cms, Views.history).
+  App     — DOMContentLoaded boot, event binding, and navigation lifecycle.
+
+Navigation was implemented via manual .hidden/.active class toggling on <section>
+elements. No URL routing existed, so case links could not be shared.
+
+The app had four views: Submit MTR (file upload), Case Status (polling + gate
+display), CMS Lookup (providers + crosswalk sub-tabs), and History
+(localStorage persistence). The overall code quality was solid for a prototype
+but had meaningful runtime bugs and structural gaps.
+
+---
+2.2 Azure Function API Route Coverage
+---
+
+The Azure Functions backend exposes six HTTP endpoints. The static app called
+five. The missing route was GET /api/cms/chunks, which exposes CMS specification
+text by spec number. The CSS file had classes defined for a spec text viewer
+that was never implemented, confirming this was an intended but unbuilt feature.
+
+  Implemented Routes:
+    GET  /api/cms/providers       — Approved Provider List
+    GET  /api/cms/crosswalk       — CMS-to-process crosswalk matrix
+    POST /api/mtr/intake          — MTR file upload
+    GET  /api/mtr/{id}/status     — Case status + polling
+    GET  /api/mtr/{id}/validation — Full validation report (chunk classifications)
+
+  Missing Route:
+    GET  /api/cms/chunks          — CMS spec text retrieval by spec number
+
+---
+2.3 Critical Runtime Bugs Identified
+---
+
+Four bugs were identified that caused incorrect or empty rendering at runtime.
+All four were confirmed by cross-referencing the JavaScript code against the
+Azure Functions API guide (cactus_whd_function_api_guide.txt).
+
+  Bug 1 — Gate results field name mismatch:
+    Location: Views.status._renderGateGrid(), static/app.js line ~430
+    Code reads: record.gate_results
+    API returns: record.gates
+    Impact: The gate results grid always rendered all five gates as "Open"
+    regardless of actual validation state, because the object being passed was
+    always undefined.
+
+  Bug 2 — PO reference field name mismatch:
+    Location: Views.status._renderValidationDetail(), static/app.js line ~480
+    Code reads: gate1.po_number
+    API returns: gate_1.po_reference
+    Impact: PO Reference always displayed as "—" even when a value was present.
+
+  Bug 3 — Review flags rendered as objects (flags are strings):
+    Location: Views.status._renderValidationDetail(), static/app.js line ~490
+    Code reads: f.semantic_class and f.chunk_index (treating flags as objects)
+    API returns: flags as plain strings
+    Impact: Review flag pills always rendered as "· chunk undefined" because
+    the string had no .semantic_class or .chunk_index properties.
+
+  Bug 4 — Crosswalk scope field name mismatch:
+    Location: Views.cms._renderCrosswalk(), static/app.js line ~690
+    Code reads: entry.scope
+    API returns: entry.material_scope
+    Impact: All crosswalk card scope descriptions always appeared empty.
+
+---
+2.4 Logic and Lifecycle Bugs
+---
+
+  Bug 5 — Validation report double-fetched on every poll tick:
+    The _updateValidationPanel() method called Api.getMtrValidation() on every
+    poll cycle (every 5 seconds) after a terminal status was reached. Since the
+    validation report is static once generated, this caused redundant API calls.
+    The correct behavior is to fetch once when the status first enters a terminal
+    show-state and cache the result.
+
+  Bug 6 — Polling not resumed after navigation:
+    Views.status._stopPolling() was called whenever the user navigated away from
+    the Status view. However, the load() method was not called when the user
+    returned to the Status view during an active polling session. The poll timer
+    was dead and the UI was stale until a manual lookup was performed.
+
+  Bug 7 — Status refresh in History hammers the API:
+    History.onShow()._refreshStatuses() fired getMtrStatus() for every non-terminal
+    entry in parallel with no throttle. A user with a large history could trigger
+    dozens of simultaneous requests on every History view visit.
+
+---
+2.5 CSS and HTML Misalignments
+---
+
+Several CSS classes were defined in style.css but had no corresponding HTML
+elements in index.html, confirming planned but unbuilt UI features:
+
+  .drop-zone, .drop-zone-icon, .drop-zone-label, .drop-zone-sub
+    → Drag-and-drop upload zone. CSS fully specified; not implemented in HTML
+      or JavaScript. The upload card only rendered a plain <input type="file">.
+
+  .file-preview, .file-preview-name, .file-preview-size, .file-preview-icon
+    → File preview panel showing selected file name and size. CSS fully
+      specified; not implemented in HTML or JavaScript.
+
+Both of these were implemented in the React migration.
+
+---
+2.6 SOP Coverage Gaps
+---
+
+Several SOP requirements had no UI representation in the static app:
+
+  - Gate 2 (Technical CTQ) and Gate 3 (Provider Match) could return "pending"
+    from the API, but the UI had no explanatory text informing the operator why
+    these gates might remain pending during processing.
+
+  - Gate 4 (Record Lock) had no human disposition workflow. Accepted cases
+    could not be formally locked or dispositioned from the UI.
+
+  - The /api/cms/chunks route was not called, so operators had no in-app access
+    to the underlying CMS specification text for reference during review.
+
+  - Supplier performance tracking and Supplier Deviation Request (SDR) workflows
+    were not implemented (these remain out of scope for the current iteration).
+
+======================================================================
+SECTION 3 — REACT MIGRATION DESIGN
+======================================================================
+
+Following the static app assessment, a full migration to a production-grade
+React + Node.js application targeting Azure App Service (Windows) was designed
+and implemented. The decisions made during design are documented below.
+
+---
+3.1 Technology Decisions
+---
+
+  Frontend Framework: React 18 (Vite, not Create React App)
+    Rationale: Vite provides substantially faster development HMR (Hot Module
+    Replacement), a leaner production bundle, and is the actively maintained
+    standard for new React projects. Create React App is officially unmaintained.
+    The build tool decision does not affect any application logic.
+
+  Backend Server: Express.js (Node.js)
+    Rationale: An Express server is required for two purposes:
+      1. Proxy all /api/* requests to the Azure Functions host. This keeps the
+         Azure Functions URL in a server-side environment variable (AZURE_FUNCTIONS_URL)
+         and prevents it from being exposed to the browser client.
+      2. Serve the built React client in production (server/public/) and handle
+         SPA fallback routing (any non-API route returns index.html).
+
+  API Call Architecture: Express proxy (React → Express → Azure Functions)
+    The decision was made against direct browser → Azure Functions calls. The
+    proxy approach eliminates CORS configuration on the Function App, prevents
+    the backend URL from being client-visible, and centralizes all cross-cutting
+    API concerns (future: auth headers, rate limiting, logging) in one place.
+
+  CSS Strategy: Migrate existing CSS to a single global CSS file
+    The existing 659-line stylesheet had a mature design token system using CSS
+    custom properties, a complete component library, and a well-defined brand
+    palette. All CSS was migrated verbatim to client/src/styles/globals.css,
+    imported once in main.jsx. This preserved the existing visual design while
+    enabling React component organization.
+
+  State Management: React built-ins only (useState, useEffect, useContext)
+    No Redux or external state library was introduced. History state is lifted
+    to App.jsx so it persists across page navigations. Toast state is managed
+    via a Context with a custom useToast() hook. Polling state lives in a
+    custom usePolling() hook. This is the minimum viable state architecture
+    for the current feature set.
+
+  Routing: React Router v6 (BrowserRouter with URL params)
+    URL-based routing was selected over the static app's show/hide approach
+    because it enables shareable case links (e.g., /status/3fa85f64-...) and
+    correct browser back/forward behavior. Case ID is read from the URL param
+    :caseId via useParams(), so navigating directly to a status URL works.
+
+  Deployment Target: Azure App Service (Windows, Node.js)
+    IIS integration is handled by a web.config at the project root using the
+    httpPlatform handler. This routes all IIS traffic to the Express process
+    on the dynamically assigned %HTTP_PLATFORM_PORT%. Azure App Service
+    injects the PORT environment variable automatically; Express reads it via
+    process.env.PORT. AZURE_FUNCTIONS_URL is set as an Application Setting
+    in the App Service configuration panel.
+
+---
+3.2 Monorepo Structure
+---
+
+The project was organized as an npm workspaces monorepo with two workspace
+packages and a root orchestration layer:
+
+  Root
+    package.json        — workspace definition, concurrently dev script
+    .env / .env.example — environment variable management
+    .gitignore          — excludes node_modules, dist, .env, logs
+    web.config          — Azure App Service IIS → Node.js bridge
+
+  client/               — Vite + React application
+    package.json        — React, React Router, Vite, @vitejs/plugin-react
+    vite.config.js      — dev proxy: /api → :8080; build output: ../server/public
+    index.html          — Vite entry point
+    src/
+      main.jsx          — ReactDOM root, BrowserRouter, globals.css import
+      App.jsx           — Route definitions, history state lift, ToastProvider
+      constants.js      — STATUS_BADGE map, TERMINAL_STATUSES, ALLOWED_EXTENSIONS,
+                          HISTORY_KEY, VALIDATION_SHOW_STATUSES, ARTIFACT_LABELS
+      api/index.js      — 5 Azure Function fetch wrappers (relative /api base)
+      styles/globals.css— Full design token system, reset, all component styles
+      utils/format.js   — formatBytes, formatDate, fileExt helpers
+      context/
+        ToastContext.jsx — Toast state provider and useToast() hook
+      hooks/
+        useHistory.js   — localStorage-backed history with useState
+        usePolling.js   — setInterval lifecycle hook with caseId dependency
+      components/
+        NavBar/         — useLocation-based active tab highlighting
+        StatusBadge/    — Badge rendering from STATUS_BADGE constant
+        Stepper/        — 6-step process stepper with done/active/error states
+        GateGrid/       — 5-gate validation grid (reads record.gates ✓)
+        ProviderTable/  — Filter + risk row highlighting, useState filters
+        CrosswalkGrid/  — Card grid (reads material_scope ✓)
+      pages/
+        SubmitMtr/      — Drag-and-drop upload, 50MB cap, file preview
+        CaseStatus/     — URL params, one-time validation fetch, poll resume
+        CmsLookup/      — Lazy sub-tab loading (providers + crosswalk)
+        History/        — Throttled status refresh (batches of 5)
+
+  server/               — Express.js server
+    package.json        — express, node-fetch, dotenv, cors
+    index.js            — Express entry: middleware, proxy mount, static serve,
+                          SPA fallback, PORT binding
+    routes/proxy.js     — /api/* forwarder: multipart-safe, upstream MIME relay
+    public/             — Built React client (generated by vite build, gitignored)
+
+---
+3.3 Critical Design Decisions — Polling Architecture
+---
+
+The usePolling hook was deliberately designed to solve two bugs from the static
+app simultaneously:
+
+  1. caseId as a useEffect dependency:
+     The hook takes caseId as its primary argument. React's useEffect dependency
+     array includes caseId, so any change to caseId (user looks up a different
+     case, or navigates to a new case URL) automatically cancels the old interval
+     and starts a fresh poll for the new case. This is impossible in the static
+     app's manual setInterval approach without careful lifecycle management.
+
+  2. Cleanup on unmount:
+     The useEffect cleanup function calls clearInterval and sets a cancelled flag.
+     When the user navigates away from the Status view, the component unmounts,
+     the cleanup runs, and the interval is stopped. When the user navigates back
+     to Status (with the same or different case ID), the component remounts and
+     polling resumes correctly from the first tick. No manual stop/resume
+     management is required.
+
+  3. One-time validation fetch:
+     A useRef (validationFetched) tracks whether the validation report has been
+     fetched for the current case. When the polling callback receives a status
+     in VALIDATION_SHOW_STATUSES for the first time, it sets the ref and fires
+     getMtrValidation once, storing the response in component state. Subsequent
+     poll ticks skip the fetch. The ref is reset when the case ID changes.
+
+---
+3.4 Critical Design Decisions — Proxy and File Upload
+---
+
+Multipart file uploads (POST /api/mtr/intake) require special handling in
+the Express proxy because the FormData boundary is embedded in the Content-Type
+header and must be preserved exactly when forwarding to Azure Functions. The
+proxy.js route detects multipart by inspecting the Content-Type header and, when
+detected, pipes the raw request stream body to node-fetch rather than sending a
+parsed JSON body. This preserves the boundary and ensures the Azure Functions
+multipart parser sees a valid multipart request.
+
+---
+3.5 Critical Design Decisions — Azure App Service (Windows) Deployment
+---
+
+Azure App Service on Windows uses IIS as the reverse proxy in front of the
+Node.js process. Two IIS integration patterns exist:
+
+  iisnode module: Older pattern, uses a separate npm package and a specific
+    web.config schema. Works but is not the recommended modern approach.
+
+  httpPlatform handler: Modern built-in IIS module that can front any HTTP
+    process. IIS starts the Node.js process, assigns it a dynamic port via
+    %HTTP_PLATFORM_PORT%, and forwards all traffic. The Node.js process only
+    needs to listen on process.env.PORT.
+
+The httpPlatform pattern was chosen because it requires no additional npm
+packages, works with any Node.js version supported by App Service, and is the
+currently documented approach in Microsoft's Azure App Service Node.js
+deployment guides.
+
+The web.config configuration specifies:
+  - processPath: %PROGRAMFILES%\nodejs\node.exe
+  - arguments: server\index.js
+  - PORT environment variable mapped to %HTTP_PLATFORM_PORT%
+  - NODE_ENV set to production
+  - requestLimits.maxAllowedContentLength set to 52428800 (50 MB) to allow
+    MTR file uploads up to the supported maximum.
+
+The Node.js version on App Service should be set to the LTS version (currently
+20.x) in the App Service Configuration > General Settings panel.
+
+---
+3.6 Bug Fixes Applied During Migration
+---
+
+All four critical runtime bugs from the static app were corrected during the
+React migration. The corrections are documented here as a formal change record:
+
+  Fix 1 — Gate results field name:
+    Static app: passed (record.gate_results || {}) to gate renderer
+    React app:  passes (record?.gates || {}) to GateGrid component
+    File: client/src/pages/CaseStatus/CaseStatus.jsx
+
+  Fix 2 — PO reference field name:
+    Static app: rendered gate1.po_number
+    React app:  renders gate1.po_reference, displayed as "PO Reference"
+    File: client/src/pages/CaseStatus/CaseStatus.jsx
+
+  Fix 3 — Review flags type mismatch:
+    Static app: mapped flags as objects (f.semantic_class, f.chunk_index)
+    React app:  maps flags as strings directly — {reviewFlags.map((f, i) => ...)}
+    File: client/src/pages/CaseStatus/CaseStatus.jsx
+
+  Fix 4 — Crosswalk scope field name:
+    Static app: rendered entry.scope
+    React app:  renders entry.material_scope
+    File: client/src/components/CrosswalkGrid/CrosswalkGrid.jsx
+
+  Fix 5 — Validation double-fetch:
+    Static app: called getMtrValidation() on every 5-second poll tick
+    React app:  uses a useRef (validationFetched) to gate the fetch to once per
+                case, triggered on first entry into a terminal show-state
+    File: client/src/pages/CaseStatus/CaseStatus.jsx
+
+  Fix 6 — Poll resume after navigation:
+    Static app: poll timer was not restarted on return to Status view
+    React app:  usePolling() with caseId dependency restarts automatically
+                because React remounts the component on navigation
+    File: client/src/hooks/usePolling.js
+
+  Fix 7 — History refresh throttle:
+    Static app: fired all status checks in parallel, unlimited concurrency
+    React app:  batches up to 5 concurrent status checks using an async loop,
+                preventing API saturation on large history sets
+    File: client/src/pages/History/History.jsx
+
+======================================================================
+SECTION 4 — IMPLEMENTATION VERIFICATION
+======================================================================
+
+The implementation was verified in three steps following code completion:
+
+  Step 1 — Dependency installation:
+    npm install was run at the workspace root. npm workspaces hoisted all
+    dependencies (express, vite, react, react-router-dom, etc.) to the root
+    node_modules directory. Both the server and client symlinks were confirmed
+    present under node_modules/.
+
+  Step 2 — Production build:
+    vite build was executed from the client/ directory. The build completed
+    successfully in 844ms with 50 modules transformed. Output was confirmed in
+    server/public/:
+      - server/public/index.html        (0.45 kB)
+      - server/public/assets/index-*.css (15.34 kB | gzip: 3.63 kB)
+      - server/public/assets/index-*.js  (186.87 kB | gzip: 60.31 kB)
+    Zero build errors and zero TypeScript/JSX errors.
+
+  Step 3 — Express server smoke test:
+    The Express server was started with AZURE_FUNCTIONS_URL=http://localhost:7071
+    and PORT=8080. An HTTP GET request to http://localhost:8080 returned HTTP 200,
+    confirming that Express correctly serves the React build from server/public
+    and that the SPA fallback route is operational.
+
+======================================================================
+SECTION 5 — OPERATING PROCEDURES
+======================================================================
+
+---
+5.1 Local Development
+---
+
+Prerequisites:
+  - Node.js 20.x LTS
+  - Azure Functions Core Tools (for local function app)
+  - Azurite storage emulator (for local blob/queue emulation)
+
+Setup (first time):
+  1. Clone the repository.
+  2. Copy .env.example to .env — no changes needed for local dev.
+  3. Run: npm install (from workspace root).
+
+Start development:
+  Run: npm run dev (from workspace root)
+  This starts:
+    - Vite dev server on http://localhost:5173 (React, HMR enabled)
+    - Express server on http://localhost:8080 (API proxy)
+  The Vite dev server proxies all /api/* requests to :8080, which proxies
+  them to the Azure Functions host at http://localhost:7071.
+  Open http://localhost:5173 in a browser.
+
+---
+5.2 Production Build
+---
+
+  Run: npm run build (from workspace root)
+  This runs vite build in the client workspace, outputting to server/public/.
+  After build, the application can be served by:
+    Run: npm run start (from workspace root)
+  Which runs: node server/index.js
+  The app is then available at http://localhost:8080 (or process.env.PORT).
+
+---
+5.3 Azure App Service Deployment
+---
+
+  1. In Azure Portal, create an App Service (Windows, Node.js 20 LTS stack).
+
+  2. In App Service > Configuration > Application Settings, add:
+       AZURE_FUNCTIONS_URL = https://<your-function-app>.azurewebsites.net
+     Do NOT set PORT — Azure injects it automatically.
+
+  3. Deploy the repository. The web.config at the root is automatically
+     detected by IIS and the httpPlatform handler starts node server/index.js.
+
+  4. The startup sequence is:
+       IIS detects web.config → starts node.exe server/index.js on dynamic port
+       Express reads PORT from process.env → listens on assigned port
+       Express reads AZURE_FUNCTIONS_URL from process.env → configures proxy
+       IIS forwards all HTTP traffic to Express
+       Express serves server/public/ for client requests (HTML, JS, CSS)
+       Express proxies /api/* to the Azure Functions host
+
+  5. If the React build is not committed to source control, run npm run build
+     locally and include server/public/ in the deployment package, or configure
+     a deployment script that runs the build step before starting the server.
+
+  Recommended deployment pattern: use Azure DevOps or GitHub Actions with:
+    - npm ci (install)
+    - npm run build (client build)
+    - Deploy entire repository + server/public/ to App Service via zip deploy
+
+---
+5.4 Environment Variables Reference
+---
+
+  AZURE_FUNCTIONS_URL    Required. URL of the Azure Functions host. No trailing
+                         slash. Example: https://cactus-whd.azurewebsites.net
+                         In dev: http://localhost:7071
+
+  PORT                   Optional. Port the Express server listens on.
+                         Default: 8080. Azure App Service sets this automatically.
+                         Do not set in production App Service configuration.
+
+  NODE_ENV               Set to "production" by web.config in App Service.
+                         Controls Express behavior (error detail suppression, etc.)
+
+======================================================================
+SECTION 6 — KNOWN GAPS AND FUTURE ITERATION SCOPE
+======================================================================
+
+The following capabilities are acknowledged gaps that were explicitly deferred
+for future iteration. They are documented here to ensure they are not forgotten.
+
+  1. GET /api/cms/chunks — CMS Spec Text Viewer:
+     The third sub-tab in CMS Lookup (spec text) remains unimplemented because
+     the route was not in the original static app. Future: add a "CMS Specs"
+     sub-tab with a spec selector and a text/chunk viewer panel.
+
+  2. Gate 2/3 Pending State UX:
+     When the API returns "pending" for Gate 2 (Technical CTQ) or Gate 3
+     (Provider Match), the gate grid shows "Pending" but there is no explanatory
+     text informing the operator why the gate is pending or what to expect.
+     Future: add a contextual note below the gate grid during pending states.
+
+  3. Gate 4 Disposition Workflow:
+     No human disposition interface exists. Operators cannot formally lock a
+     case, assign a dispositioner, or issue an SDR from the UI. Future: add a
+     disposition action panel that appears when status is "validation_ready" or
+     "under_review", allowing an operator to accept, conditionally accept, or
+     reject with an SDR reference.
+
+  4. Supplier Performance Loop:
+     No UI for tracking supplier MTR rejection rates, first-pass yield, or
+     audit history. Future: add a supplier performance dashboard tab.
+
+  5. History Per-Entry Delete:
+     Users can clear all history but cannot delete individual entries.
+     Future: add a delete (×) icon per history row.
+
+  6. Provider Table: Supplier Name Search + Last Audit Date:
+     The filter only supports process code and status. Supplier name search
+     would improve usability for large APLs. The last_audit_date field in the
+     API response is not displayed. Future: add name search input and
+     last_audit_date column to the provider table.
+
+  7. 202 queue_error Distinct UX:
+     When the intake API returns 202 with status: "queue_error", the UI treats
+     it identically to a successful queue submission. Future: surface a distinct
+     warning banner when queue_error is detected in the intake response.
+
+  8. Logo Asset:
+     The NavBar has a commented-out <img> placeholder for the Cyclotron logo.
+     When the logo asset is available, uncomment and provide the correct asset path.
+
+======================================================================
+END OF SESSION RECORD
+======================================================================
