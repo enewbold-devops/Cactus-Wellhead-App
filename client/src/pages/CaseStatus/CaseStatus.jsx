@@ -45,8 +45,8 @@ export default function CaseStatus({ onStatusUpdate }) {
   }
 
   /* ── Polling ─────────────────────────────────────────────── */
-  usePolling(activeCaseId, (body) => {
-    setRecord(body);
+  usePolling(activeCaseId, (body) => {    // DIAGNOSTIC — remove once gate rendering is confirmed
+    console.log('[CaseStatus] poll body:', JSON.stringify(body, null, 2));    setRecord(body);
     if (onStatusUpdate) onStatusUpdate(body.case_id, body.status);
 
     // Fetch validation report once when entering a terminal show-state
@@ -67,13 +67,12 @@ export default function CaseStatus({ onStatusUpdate }) {
   const showPanel      = !!record;
   const showValidation = record && VALIDATION_SHOW_STATUSES.has(record.status);
 
-  /* ── Derived validation detail values ───────────────────── */
-  // FIX: reads record.gates (correct), not record.gate_results
-  const gates = record?.gates || {};
+  /* ── Derived validation detail values ────────────────── */
+  // API returns gate_results (not gates)
+  const gates = record?.gate_results || {};
   const gate1 = gates.gate_1 || {};
-  // FIX: reads gate_1.heat_number and gate_1.po_reference (correct field names)
   const heatNumber = gate1.heat_number  || '—';
-  const poRef      = gate1.po_reference || '—';   // was po_number (wrong)
+  const poRef      = gate1.po_reference || '—';
 
   const cmsList     = record?.resolved_cms_set || [];
   // review_flags can be strings OR objects { chunk_index, semantic_class, reason }

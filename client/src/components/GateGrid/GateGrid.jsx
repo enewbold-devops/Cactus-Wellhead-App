@@ -1,6 +1,7 @@
 /**
  * GateGrid — renders the 5-gate pass/fail grid.
- * FIX: reads `gates` (correct API field), not `gate_results`.
+ * Receives the `gate_results` object from the API (keyed gate_0–gate_4).
+ * Each gate object uses { result: "pass"|"fail"|"pending"|"open" }.
  */
 const GATE_META = {
   gate_0: { label: 'Gate 0', sub: 'Completeness' },
