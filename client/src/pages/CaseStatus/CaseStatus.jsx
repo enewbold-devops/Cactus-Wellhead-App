@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { getMtrValidation } from '../../api';
+import EvaluatorPanel from '../../components/EvaluatorPanel/EvaluatorPanel';
 import GateGrid from '../../components/GateGrid/GateGrid';
 import Stepper from '../../components/Stepper/Stepper';
 import StatusBadge from '../../components/StatusBadge/StatusBadge';
 import { ARTIFACT_LABELS, VALIDATION_SHOW_STATUSES } from '../../constants';
+import { useEvaluator } from '../../hooks/useEvaluator';
 import { usePolling } from '../../hooks/usePolling';
 import { formatDate } from '../../utils/format';
 
@@ -18,11 +20,9 @@ export default function CaseStatus({ onStatusUpdate }) {
   const [validationDetail,  setValidationDetail]   = useState(null);
   const validationFetched = useRef(false);
 
+  const evaluator = useEvaluator();
+
   // FIX 2 + 3 — re-sync when React Router changes the URL param
-  // (e.g. navigating from History or a direct /status/:caseId link).
-  // useState(urlCaseId) only runs once on mount, so a new param is ignored
-  // without this effect. Also clears the validationFetched guard so the
-  // report is fetched fresh for the new case.
   useEffect(() => {
     if (urlCaseId && urlCaseId !== activeCaseId) {
       validationFetched.current = false;
@@ -30,6 +30,7 @@ export default function CaseStatus({ onStatusUpdate }) {
       setRecord(null);
       setInputId(urlCaseId);
       setActiveCaseId(urlCaseId);
+      evaluator.reset();
     }
   }, [urlCaseId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -41,6 +42,7 @@ export default function CaseStatus({ onStatusUpdate }) {
     setValidationDetail(null);
     setRecord(null);
     setActiveCaseId(trimmed);
+    evaluator.reset();
     navigate(`/status/${trimmed}`, { replace: true });
   }
 
@@ -55,11 +57,12 @@ export default function CaseStatus({ onStatusUpdate }) {
       !validationFetched.current
     ) {
       validationFetched.current = true;
-      // FIX 1 — api/index.js request() returns parsed JSON directly,
-      // not { ok, body }. Destructuring { ok, body: vBody } always yields
-      // undefined for both, so validation detail never rendered.
+      // FIX 1 — api/index.js request() returns { ok, status, body }.
+      // Destructure correctly so validationDetail receives the payload.
       getMtrValidation(body.case_id)
-        .then((data) => setValidationDetail(data))
+        .then(({ ok, body: vBody }) => {
+          if (ok) setValidationDetail(vBody);
+        })
         .catch(() => { /* non-fatal — validation panel stays hidden */ });
     }
   });
@@ -68,8 +71,8 @@ export default function CaseStatus({ onStatusUpdate }) {
   const showValidation = record && VALIDATION_SHOW_STATUSES.has(record.status);
 
   /* ── Derived validation detail values ────────────────── */
-  // API returns gate_results (not gates)
-  const gates = record?.gate_results || {};
+  // FIX: API returns `gates` not `gate_results`
+  const gates = record?.gates || {};
   const gate1 = gates.gate_1 || {};
   const heatNumber = gate1.heat_number  || '—';
   const poRef      = gate1.po_reference || '—';
@@ -231,6 +234,9 @@ export default function CaseStatus({ onStatusUpdate }) {
                   </div>
                 </div>
               )}
+
+              {/* AI Evaluator panel — agentic RAG via Route 7 + OpenAI */}
+              <EvaluatorPanel caseId={activeCaseId} evaluator={evaluator} />
             </>
           )}
 

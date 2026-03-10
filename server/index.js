@@ -12,15 +12,19 @@ const express = require('express');
 const path    = require('path');
 const cors    = require('cors');
 const proxy   = require('./routes/proxy');
+const agent   = require('./routes/agent');
 
 const app  = express();
 const PORT = process.env.PORT || 8080;
 
-/* ── Middleware ─────────────────────────────────────────────── */
+/* ── Middleware ─────────────────────────────────────────────────────────── */
 app.use(cors());
-// Note: express.json() is intentionally NOT registered before the proxy.
-// Adding it here would buffer the request body and break multipart stream
-// forwarding to Azure Functions for MTR file uploads.
+// Note: express.json() is intentionally NOT registered globally before the proxy.
+// The /agent route parses its own JSON body to avoid buffering the multipart
+// stream proxied to Azure Functions for MTR file uploads.
+
+/* ── Agent SSE route — POST /agent/* ──────────────────────── */
+app.use('/agent', agent);
 
 /* ── API proxy — all /api/* traffic → Azure Functions ─────── */
 app.use('/api', proxy);

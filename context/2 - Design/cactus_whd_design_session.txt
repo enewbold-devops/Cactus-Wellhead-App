@@ -674,5 +674,457 @@ for future iteration. They are documented here to ensure they are not forgotten.
      When the logo asset is available, uncomment and provide the correct asset path.
 
 ======================================================================
-END OF SESSION RECORD
+END OF SESSION RECORD — 2026-03-05
+======================================================================
+
+
+======================================================================
+SESSION UPDATE — 2026-03-09
+Participants: Engineering (Cyclotron AI)
+Scope: API Route 7 Analysis, CMS Spec Chunks Viewer Implementation,
+       Agentic RAG Evaluator Panel Implementation, Bug Fix Backfill
+======================================================================
+
+======================================================================
+SECTION 7 — API ANALYSIS: ROUTE 7 AND UPDATED API GUIDE
+======================================================================
+
+The session opened with a full review of the cactus_whd_function_api_guide.txt,
+which had been updated since the March 5 session. One new endpoint was
+identified and analyzed: Route 7 (POST /api/mtr/{case_id}/evaluate). This
+route was not present in the original static app and had not been implemented
+in the React migration.
+
+---
+7.1 Route 7 — POST /api/mtr/{case_id}/evaluate
+---
+
+  Description:
+    Hybrid vector + metadata search. Given a natural language requirement text,
+    the endpoint queries the LanceDB vector store for both MTR document chunks
+    and CMS authoritative rule chunks. Returns ranked hit lists and a confidence
+    summary. This is the retrieval layer that underpins the agentic RAG evaluator.
+
+  Request Body (JSON):
+    requirement_text  (required)  — Natural language requirement to evaluate
+    semantic_classes  (optional)  — Filter hits by chunk semantic class
+    cms_numbers       (optional)  — Filter CMS rule hits by spec number
+    top_k             (optional)  — Max hits per table (default 8, max 20)
+    min_score         (optional)  — Cosine similarity floor (default 0.0)
+    include_cms       (optional)  — Whether to cross-query CMS table (default true)
+
+  Response Body (JSON):
+    mtr_hits[]          — Evidence chunks from the processed MTR document
+    cms_hits[]          — Authoritative CMS rule text chunks
+    confidence_summary  — { top_mtr_score, top_cms_score, ambiguity_flag }
+
+  Score Interpretation:
+    0.85 – 1.00 : Strong — deterministic evaluation warranted
+    0.70 – 0.84 : Good   — deterministic evaluation suitable
+    0.55 – 0.69 : Moderate — surface for LLM review
+    0.40 – 0.54 : Weak   — low-confidence support only
+    < 0.40      : Poor   — treat as unrelated
+
+    ambiguity_flag is set when top_mtr_vector_score < 0.75.
+
+  Intended Agentic Usage Pattern:
+    Step 1: GET /status    — confirm case is "validation_ready" or "under_review"
+    Step 2: GET /validation — retrieve gate 0/1 context (optional)
+    Step 3: POST /evaluate  — per requirement, retrieve evidence packets
+    Step 4: Pass packets to OpenAI reasoning agent for pass/fail/review verdict
+    Step 5: Record agent decision with chunk citations
+
+---
+7.2 API Coverage Gap Update
+---
+
+  Following the analysis, the full API surface vs. React client coverage is:
+
+    GET  /api/cms/providers      — getProviders()         IMPLEMENTED (03-05)
+    GET  /api/cms/crosswalk      — getCrosswalk()         IMPLEMENTED (03-05)
+    GET  /api/cms/chunks         — getCmsChunks()         IMPLEMENTED (03-09)
+    POST /api/mtr/intake         — submitMtr()            IMPLEMENTED (03-05)
+    GET  /api/mtr/{id}/status    — getMtrStatus()         IMPLEMENTED (03-05)
+    GET  /api/mtr/{id}/validation— getMtrValidation()     IMPLEMENTED (03-05)
+    POST /api/mtr/{id}/evaluate  — evaluateRequirement()  IMPLEMENTED (03-09)
+
+  All seven API routes are now wrapped in client/src/api/index.js and callable
+  from React components. Route coverage is 100%.
+
+======================================================================
+SECTION 8 — CMS SPEC CHUNKS VIEWER IMPLEMENTATION
+======================================================================
+
+The GET /api/cms/chunks route (Gap #1 from Section 6) was implemented as a
+third sub-tab in the CmsLookup page, closing the last known API coverage gap.
+
+---
+8.1 Design
+---
+
+  Location: client/src/pages/CmsLookup/CmsLookup.jsx
+  Sub-tab label: "CMS Specs" (alongside "Approved Suppliers" and "CMS Crosswalk")
+  Load pattern: On-demand (operator selects spec then clicks "Load Spec").
+    Unlike the Crosswalk sub-tab which auto-loads on first tab open, the Specs
+    sub-tab is explicitly triggered because it requires a spec selection input.
+
+  Spec Selector: A <select> element populated from CMS_SPEC_NUMBERS constant
+    (CMS-002, CMS-004, CMS-107, CMS-118, CMS-303, CMS-305 — the valid values
+    documented in the API guide as of 2026-03-02).
+
+---
+8.2 Chunk Card Rendering
+---
+
+  Each chunk returned by the API renders as a card with:
+    - section_header    — displayed as the card title (bold, blue-800)
+    - canonical_section — displayed as a cms-chip badge (existing style class)
+    - page_number       — displayed as a small monospaced page reference
+    - text / content    — displayed in a <pre> block (var(--mono) font,
+                          pre-wrap, gray-50 background) for specification text
+
+  The component handles both Array response shapes (chunks directly) and
+  Object shapes ({ chunks: [...] }) to tolerate API envelope variations.
+
+---
+8.3 New Constants Added
+---
+
+  CMS_SPEC_NUMBERS  — array of the six valid spec identifiers for the selector
+  AGENT_STREAM_URL  — '/agent/evaluate' — the Express SSE endpoint path
+
+---
+8.4 New CSS Classes Added (client/src/styles/globals.css)
+---
+
+  .cms-spec-picker     — flex row for spec select + load button alignment
+  .spec-select         — styled <select> element using existing design tokens
+  .spec-chunks-list    — flex column container for chunk cards
+  .spec-chunk-card     — chunk card (extends .card, no bottom margin)
+  .spec-chunk-header   — flex row: title left, meta badges right
+  .spec-chunk-title    — section header label (font-weight 700, blue-800)
+  .spec-chunk-meta     — flex row containing canonical_section chip + page ref
+  .spec-chunk-page     — small monospaced page number display
+  .spec-chunk-text     — pre-formatted specification text block
+
+======================================================================
+SECTION 9 — AGENTIC RAG EVALUATOR — DESIGN AND IMPLEMENTATION
+======================================================================
+
+The primary new capability delivered in this session is an agentic RAG evaluator
+that allows a Quality operator to run an AI-assisted gate review against any
+MTR case that has reached a terminal validation state.
+
+---
+9.1 Architecture
+---
+
+  The evaluator follows a client-orchestrated, server-side AI pattern:
+
+    React (EvaluatorPanel)
+      ↓ drives state + SSE consumption
+    useEvaluator hook
+      ↓ POST /agent/evaluate (fetch + ReadableStream)
+    Express server/routes/agent.js
+      ↓ calls Route 7 on Azure Functions (internal, server-side)
+    Azure Functions /api/mtr/{id}/evaluate
+      ↓ returns { mtr_hits, cms_hits, confidence_summary }
+    Express → OpenAI Chat Completions (stream: true)
+      ↓ token stream piped as Server-Sent Events
+    React → renders tokens incrementally into eval-stream-box
+
+  Key architectural constraints honored:
+    - OPENAI_API_KEY never leaves the server. It is read from process.env in
+      server/routes/agent.js only. The browser receives SSE tokens, not the key.
+    - AZURE_FUNCTIONS_URL never leaves the server (already established 03-05).
+    - express.json() is NOT registered globally. The /agent route manually
+      reads and parses its own request body to preserve the existing multipart
+      stream forwarding for MTR file uploads through the /api proxy.
+    - EventSource cannot POST. The client uses fetch + response.body.getReader()
+      to consume the SSE stream from POST /agent/evaluate.
+
+---
+9.2 New Server File: server/routes/agent.js
+---
+
+  Route: POST /agent/evaluate
+  Receives: { caseId, requirementText, top_k?, min_score?, semantic_classes?, cms_numbers? }
+
+  Processing sequence:
+    1. Manual body accumulation via req.on('data') — avoids express.json() conflict.
+    2. Calls fetchEvidenceFromRoute7() — internal fetch to AZURE_FUNCTIONS_URL.
+    3. Sets SSE response headers (text/event-stream, Cache-Control: no-cache,
+       X-Accel-Buffering: no to disable nginx buffering in App Service).
+    4. Emits `event: evidence` SSE with the full Route 7 response payload.
+    5. Constructs grounding system prompt (buildSystemPrompt) injecting:
+         - mtr_hits: ranked MTR document evidence chunks with chunk_id and score
+         - cms_hits: ranked CMS authoritative rule chunks with chunk_id and score
+    6. Calls openai.chat.completions.create({ stream: true, model: gpt-4o }).
+    7. For each streamed delta.content token, writes a plain `data: <token>` SSE line.
+    8. On stream completion, parses the full response text for the verdict JSON
+       block (parseVerdict) and emits `event: done` with { verdict, confidence, evidence }.
+    9. On any error, emits `event: error` and closes the connection.
+
+  OpenAI System Prompt Design:
+    The system prompt instructs the model to act as a Cactus Wellhead MTR
+    Quality Reviewer. It is given:
+      - The requirement text (in the user turn)
+      - Formatted MTR document hits (numbered list with chunk_id, score, text preview)
+      - Formatted CMS rule hits (same format)
+    It must return a structured narrative ending with exactly this JSON block:
+      {"verdict":"<pass|fail|review>","confidence":<0.00-1.00>}
+    The temperature is set to 0.1 to minimize hallucination on structured output.
+
+  Environment Variables:
+    OPENAI_API_KEY  (required) — OpenAI API key, server-side only
+    OPENAI_MODEL    (optional) — Override model, defaults to gpt-4o
+
+  OpenAI npm package: openai ^4.86.0 added to server/package.json.
+  Installed at workspace root via npm install (18 new packages).
+
+---
+9.3 New Hook: client/src/hooks/useEvaluator.js
+---
+
+  Manages all agentic evaluation state for a single case. Exports:
+
+    results     — array of entry objects, one per evaluated requirement:
+                  { key, label, requirementText, status, streamedText,
+                    verdict, confidence, evidence, errorMessage }
+                  status lifecycle: idle → fetching → streaming → done | error
+
+    isRunning   — boolean, true while any entry is being processed
+
+    runSweep(caseId)
+      Initializes results from EVALUATOR_GATE_REQUIREMENTS (5 entries).
+      Iterates sequentially — one entry at a time — calling streamRequirement()
+      for each. Sequential to avoid simultaneous Route 7 + OpenAI load.
+
+    runSingle(caseId, requirementText)
+      Appends a new manual entry to the existing results array.
+      Calls streamRequirement() for that one entry.
+      Allows operator to ask ad-hoc questions against the same case.
+
+    reset()
+      Aborts any in-flight fetch (AbortController) and clears all results.
+
+  SSE Consumption (streamRequirement):
+    Uses fetch() with AbortController signal.
+    Reads response.body.getReader() in a loop.
+    Decodes chunks with TextDecoder({ stream: true }).
+    Splits on newline into individual SSE lines.
+    Dispatches by line content:
+      - `data: "<string>"` → plain token → appendToken() → real-time streaming
+      - `data: { mtr_hits | cms_hits }` → evidence event → stores hit lists
+      - `data: { verdict, confidence, evidence }` → done event → final state
+      - `data: { error }` → error event → error state
+
+  EVALUATOR_GATE_REQUIREMENTS constant (client/src/constants.js):
+    Five entries matching the SOP gate framework from Section 1.2:
+      gate_0: Packet Completeness (all required fields present)
+      gate_1: Identity and Traceability (heat number + PO reference consistency)
+      gate_2: Technical CTQ (chemistry, mechanical, Charpy, heat treat, hardness)
+      gate_3: Approved Provider (APL match, Active status, process code, site)
+      gate_4: Record Lock (all disposition lock fields present and consistent)
+    Each entry has: key, label, text (canonical requirement text string).
+
+---
+9.4 New Component: client/src/components/EvaluatorPanel/EvaluatorPanel.jsx
+---
+
+  Renders as a collapsible card panel below the Chunk Classifications card
+  inside CaseStatus, visible only when showValidation is true (status in
+  VALIDATION_SHOW_STATUSES — same condition that shows Gate Results).
+
+  Panel states:
+    Collapsed: single header row with "▶ AI Gate Evaluator" + Beta badge.
+    Expanded:
+      Controls row: "Run Full Gate Sweep" button (disabled while running),
+        "Clear" button (shown when results exist and not running), and a
+        progress label showing the current gate being evaluated.
+      Results list: one ResultCard per entry, rendered in gate order.
+      Manual query section: <textarea> + "Evaluate" button, always visible.
+
+  ResultCard component (internal):
+    Header: gate label, spinner (if fetching/streaming), verdict badge (if done).
+    Requirement text: displayed in small gray text below the header.
+    Stream box: <pre className="eval-stream-box"> renders streamedText as it
+      arrives — live token-by-token update. Scrollable at max-height 220px.
+    Error message: shown in red background if status is 'error'.
+    Evidence detail: <details> expandable section showing:
+      - MTR Document Hits: chunk_id, score, text preview (300 chars)
+      - CMS Rule Hits: same format
+
+  Verdict badge colors:
+    pass   → green (#d1fae5 / #065f46) — eval-verdict--pass
+    fail   → red (--red-100 / --red-700) — eval-verdict--fail
+    review → amber (--amber-100 / --amber-600) — eval-verdict--review
+    Confidence shown as integer percentage: "PASS 92%"
+
+---
+9.5 New CSS Classes (Evaluator — client/src/styles/globals.css)
+---
+
+  .evaluator-panel        — blue-50 background, blue-100 border (visually distinct)
+  .evaluator-panel-header — cursor pointer, user-select none
+  .evaluator-panel-title  — flex row: collapse icon + title + Beta badge
+  .evaluator-panel-sub    — subtitle in gray-500
+  .evaluator-panel-body   — content area below header
+  .eval-badge-ai          — "Beta" badge: blue-700 background, small caps
+  .eval-controls          — flex row for sweep button, clear, progress label
+  .eval-progress-label    — amber text with spinner, shows current gate name
+  .eval-spinner           — 14px spinning border animation (reused across panel)
+  .eval-results-list      — flex column, gap .75rem
+  .eval-result-card       — white card, left border colored by status/verdict
+  .eval-result-header     — header area containing meta row + requirement text
+  .eval-result-meta       — flex row: label + spinner + verdict badge
+  .eval-result-label      — gate label text (font-weight 700)
+  .eval-requirement-text  — requirement string in small gray text
+  .eval-verdict-badge     — base verdict badge (uppercase, font-weight 800)
+  .eval-verdict--pass     — green variant
+  .eval-verdict--fail     — red variant
+  .eval-verdict--review   — amber variant
+  .eval-confidence        — confidence percentage inside the verdict badge
+  .eval-stream-box        — monospaced pre block, scrollable, gray-50 background
+  .eval-error-msg         — red background error text block
+  .eval-evidence-details  — wrapping <details> for hit evidence
+  .eval-evidence-summary  — styled <summary> with collapse triangle pseudo-element
+  .eval-evidence-body     — flex column of hit sections
+  .eval-hit-section       — group of hits under one heading
+  .eval-hit-section-title — "MTR Document Hits" / "CMS Rule Hits" label
+  .eval-hit               — individual hit card (gray-50 background)
+  .eval-hit-score         — chunk_id + cosine score in monospace blue
+  .eval-hit-text          — hit text preview (300 char truncation)
+  .eval-manual-section    — manual query area, top border separator
+  .eval-manual-title      — "Manual Requirement Query" heading
+  .eval-manual-textarea   — styled textarea with focus ring
+  .btn-secondary          — white bordered button (new global button variant)
+
+======================================================================
+SECTION 10 — BUG FIX BACKFILL: VALIDATION DATA.BODY
+======================================================================
+
+During the March 9 session an additional bug was identified and fixed that
+had been introduced during the March 5 migration (not present in the design
+session record as an explicit bug, but present in the delivered code).
+
+  Bug 8 — Validation detail data wrapper not destructured:
+    Location: client/src/pages/CaseStatus/CaseStatus.jsx
+    Problem:  getMtrValidation() is wrapped by the api/index.js request()
+              helper, which always returns { ok, status, body } — not the
+              raw response body. The .then() handler was written as:
+                .then((data) => setValidationDetail(data))
+              This stored the wrapper object { ok, status, body } as the
+              validation detail, not the actual payload (data.body).
+              Downstream references to validationDetail.chunk_classifications
+              would always be undefined, so the Chunk Classifications card
+              never rendered any content even when the API returned data.
+    Fix:      .then(({ ok, body: vBody }) => { if (ok) setValidationDetail(vBody); })
+    File:     client/src/pages/CaseStatus/CaseStatus.jsx
+
+  The gate_results → gates field fix (Bug 1 from Section 3.6) was also
+  confirmed in the same file. The delivered code on March 5 had comments
+  indicating the correct field names but was using record?.gate_results.
+  This was corrected to record?.gates during the March 9 session.
+
+======================================================================
+SECTION 11 — UPDATED KNOWN GAPS AND FUTURE ITERATION SCOPE
+======================================================================
+
+The following table reflects the gap status as of 2026-03-09, superseding
+the gap list in Section 6.
+
+  Gap 1 — GET /api/cms/chunks — CMS Spec Text Viewer:
+    STATUS: CLOSED (implemented 2026-03-09)
+    Implementation: "CMS Specs" sub-tab in CmsLookup page.
+
+  Gap 2 — Gate 2/3 Pending State UX:
+    STATUS: OPEN
+    No explanatory text when Gate 2 or Gate 3 is "pending". The new
+    Evaluator Panel partially addresses this by providing evidence-grounded
+    reasoning for the operator, but a static contextual note is still absent.
+
+  Gap 3 — Gate 4 Disposition Workflow:
+    STATUS: OPEN
+    No human disposition interface. No API endpoint for disposition exists
+    in the current function app. Future iteration dependent on API addition.
+
+  Gap 4 — Supplier Performance Dashboard:
+    STATUS: OPEN
+    No API endpoint available. Deferred.
+
+  Gap 5 — History Per-Entry Delete:
+    STATUS: OPEN
+    Client-only change. Deferred.
+
+  Gap 6 — Provider Name Search + Last Audit Date Column:
+    STATUS: OPEN
+    Client-only change. Deferred.
+
+  Gap 7 — 202 queue_error Distinct UX:
+    STATUS: OPEN
+    Client-only change. Deferred.
+
+  Gap 8 — Logo Asset:
+    STATUS: OPEN
+    Blocked on asset delivery.
+
+  Gap 9 — Evaluator: Parallel Sweep Mode (NEW):
+    STATUS: OPEN — FUTURE
+    The current sweep runs gates sequentially (one at a time) to limit
+    simultaneous load on Route 7 and OpenAI. A future optimization could
+    run all five gates concurrently with a concurrency cap, reducing total
+    evaluation time from ~5× per-gate time to ~1× per-gate time.
+
+  Gap 10 — Evaluator: Verdict Persistence (NEW):
+    STATUS: OPEN — FUTURE
+    Verdicts from the evaluator panel exist only in React state and are lost
+    on navigation. A future iteration should persist evaluation results to
+    localStorage (keyed by case_id + timestamp) so operators can review
+    previous AI verdicts without re-running the sweep.
+
+  Gap 11 — Evaluator: Citation Linking (NEW):
+    STATUS: OPEN — FUTURE
+    The model's narrative output references chunk_ids by name, but there is
+    no in-app link between a cited chunk_id and the blob artifact viewer.
+    A future iteration could parse cited chunk_ids from the verdict text and
+    render hyperlinks to the corresponding artifact path in the case record.
+
+======================================================================
+SECTION 12 — BUILD VERIFICATION — 2026-03-09
+======================================================================
+
+The implementation was verified following code completion:
+
+  Vite production build:
+    Command: npm run build (workspace root, builds client workspace)
+    Result:  SUCCESS — 685ms, 52 modules transformed (up from 50 on 2026-03-05)
+    Output:
+      server/public/index.html          0.45 kB  | gzip:  0.31 kB
+      server/public/assets/index-*.css  21.05 kB | gzip:  4.44 kB
+      server/public/assets/index-*.js  197.09 kB | gzip: 63.48 kB
+    Zero build errors. Zero JSX/import errors.
+
+  npm install:
+    Command: npm install (workspace root)
+    Result:  18 new packages added (openai SDK and its dependencies)
+    Total:   197 packages audited
+
+  New files created this session:
+    server/routes/agent.js
+    client/src/hooks/useEvaluator.js
+    client/src/components/EvaluatorPanel/EvaluatorPanel.jsx
+
+  Files modified this session:
+    client/src/api/index.js                       (2 new exports)
+    client/src/constants.js                       (3 new exports)
+    client/src/pages/CmsLookup/CmsLookup.jsx     (CMS Specs sub-tab)
+    client/src/pages/CaseStatus/CaseStatus.jsx   (evaluator wiring, bug fixes)
+    client/src/styles/globals.css                (40+ new CSS declarations)
+    server/index.js                              (agent route mount)
+    server/package.json                          (openai dependency)
+    .env.example                                 (OPENAI_API_KEY, OPENAI_MODEL)
+
+======================================================================
+END OF SESSION RECORD — 2026-03-09
 ======================================================================
