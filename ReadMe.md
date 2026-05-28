@@ -1,5 +1,5 @@
 # Cactus Wellhead MTR Portal
-### Powered by Cyclotron
+### E-Newbold Technologies - developer@e-newbold.com
 
 > **Full-stack Mill Test Report intake, CMS validation, and approved provider correlation portal.**  
 > Built on React 18 + Vite (client) · Express.js (server) · Azure Functions (backend API) · Azure App Service (Windows, Node.js).
@@ -889,11 +889,11 @@ When intake returns `202` with `status: "queue_error"` (degraded — file saved 
 
 #### Logo Asset
 
-The NavBar has a commented-out `<img>` placeholder for the Cyclotron logo (`/logo.png`). When the asset is available, uncomment and provide the correct `src` path.
+The NavBar has a commented-out `<img>` placeholder for the Business logo (`/logo.png`). When the asset is available, uncomment and provide the correct `src` path.
 
 ```jsx
 // client/src/components/NavBar/NavBar.jsx
-{/* <img src="/logo.png" alt="Cyclotron" /> */}
+{/* <img src="/logo.png" alt="Business Logo" /> */}
 ```
 
 Place the logo file in `client/public/logo.png` and it will be served as a static asset at `/logo.png`.
@@ -920,4 +920,4 @@ Covers: SOP gate analysis, static app assessment (all bugs catalogued), technolo
 
 ---
 
-*Cactus Wellhead MTR Portal — Powered by Cyclotron · Session: 2026-03-05*
+*Cactus Wellhead MTR Portal — Powered by   · Session: 2026-03-05*
