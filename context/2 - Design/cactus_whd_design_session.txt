@@ -1,7 +1,7 @@
 Cactus Wellhead MTR Portal — Design Session Record
 Export Type: Narrative Analysis + Architecture Design
 Session Date: 2026-03-05
-Participants: Engineering (Cyclotron AI)
+Participants: Engineering (E-Newbold Technologies  AI)
 Scope: MTR Intake SOP Analysis, Static Web App Assessment, React/Node.js Migration Design and Implementation
 
 ======================================================================
@@ -670,7 +670,7 @@ for future iteration. They are documented here to ensure they are not forgotten.
      warning banner when queue_error is detected in the intake response.
 
   8. Logo Asset:
-     The NavBar has a commented-out <img> placeholder for the Cyclotron logo.
+     The NavBar has a commented-out <img> placeholder for the E-Newbold Technologies  logo.
      When the logo asset is available, uncomment and provide the correct asset path.
 
 ======================================================================
@@ -680,7 +680,7 @@ END OF SESSION RECORD — 2026-03-05
 
 ======================================================================
 SESSION UPDATE — 2026-03-09
-Participants: Engineering (Cyclotron AI)
+Participants: Engineering (E-Newbold Technologies  AI)
 Scope: API Route 7 Analysis, CMS Spec Chunks Viewer Implementation,
        Agentic RAG Evaluator Panel Implementation, Bug Fix Backfill
 ======================================================================
