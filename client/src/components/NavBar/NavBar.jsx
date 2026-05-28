@@ -19,7 +19,7 @@ export default function NavBar() {
     <header className="nav-bar">
       <div className="nav-logo">
         {/* Replace src with actual logo asset when available */}
-        {/* <img src="/logo.png" alt="Cyclotron" /> */}
+        {/* <img src="/logo.png" alt="Business Logo" /> */}
       </div>
       <nav className="nav-tabs" role="tablist">
         {NAV_TABS.map(tab => (
